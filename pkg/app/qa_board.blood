@@ -129,7 +129,13 @@ fn BoardView.qa_click(mut v: BoardView, mut ui: render.Ui, at: model.Point) need
 
 fn BoardView.qa_element(mut v: BoardView, q: QaCommand) -> str needs { AppServices } {
     v.sync_manager()
-    let .Some(hit) = v.manager.find_element(q.card_id, q.selector) else { return refusal("element not found") }
+    // A played artboard answers from the page as it is played: scrolled, with its drawers open.
+    let hit: Option<model.ElementHit> = if v.live is .Some(live) && live.card_id == q.card_id {
+        doc.find_element_by_selector(live.page, q.selector)
+    } else {
+        v.manager.find_element(q.card_id, q.selector)
+    }
+    let .Some(hit) = hit else { return refusal("element not found") }
     let .Some(card) = v.board.card(q.card_id) else { return refusal("card not found") }
     let screen = render.world_to_screen_rect(v.it.camera, element_world_rect(card, hit.rect))
     std.json.encode(QaElement { element: hit.clone(), screen: rect_of(screen) })

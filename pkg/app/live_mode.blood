@@ -127,12 +127,16 @@ fn LiveMode.apply_scroll(mut m: LiveMode) {
 
 // ---- pointers
 
+/// The elements under `css`, topmost first, in the order they are painted: overlays, drawers and
+/// `z-index` come before whatever they cover. Each box answers with its element.
 fn LiveMode.hits_at(m: LiveMode, css: model.Point) -> Vec<u32> {
-    let hits = doc.hit_test_stack(m.page, css.x, css.y)
     let out: Vec<u32> = []
-    for h in hits {
-        if h.node_id < m.page.tree.nodes.len() {
-            out.push(h.node_id.to_u32())
+    for bid in paint.hit(m.page.styles, m.page.layout, css.x.to_f32(), css.y.to_f32()) {
+        let b = m.page.layout.boxes[bid.to_u64()]
+        if b.anonymous { continue }
+        let node = b.node
+        if node != dom.NONE && node.to_u64() < m.page.tree.nodes.len() {
+            if m.page.tree.nodes[node.to_u64()].kind is .Element { out.push(node) }
         }
     }
     out
@@ -340,8 +344,10 @@ fn LiveMode.try_activate(mut m: LiveMode, node: u32) -> bool {
         }
         "a" => {
             if m.attr_of(node, "href") is .Some(href) {
-                if href.starts_with("#") && href.len() > 1 {
-                    m.page.set_target(href[1..].clone())
+                if href.starts_with("#") {
+                    // "#" alone goes back to no fragment: the drawers that `:target` opens close.
+                    let id = if href.len() > 1 { href[1..].clone() } else { "" }
+                    m.page.set_target(id)
                     m.restyle = true
                     m.dirty = true
                 }
@@ -508,10 +514,8 @@ pub fn LiveMode.focus_step(mut m: LiveMode, forward: bool) -> bool {
 /// A wheel or trackpad scroll of `dx` and `dy` CSS px at `css`: the innermost scroll container
 /// under it scrolls, or the page when there is none. Answers whether anything moved.
 pub fn LiveMode.wheel(mut m: LiveMode, css: model.Point, dx: f64, dy: f64) -> bool {
-    let hits = doc.hit_test_stack(m.page, css.x, css.y)
-    for h in hits {
-        if h.node_id >= m.page.tree.nodes.len() { continue }
-        if m.scroll_box(h.node_id.to_u32(), dx, dy) {
+    for node in m.hits_at(css) {
+        if m.scroll_box(node, dx, dy) {
             m.dirty = true
             return true
         }

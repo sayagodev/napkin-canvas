@@ -219,3 +219,38 @@ test "a link to a fragment makes its target" {
         live.free()
     }
 }
+
+test "a click goes to the box painted on top, and a link to # closes a target" {
+    provide { sk.Lib, std.sys.Host } {
+        let html = "<!doctype html><style>body{margin:0}#under,#over{position:absolute;left:10px;top:10px;width:80px;height:30px}#over{z-index:1}#under:hover{color:rgb(255,0,0)}#over:hover{color:rgb(0,0,255)}#panel{display:none}#panel:target{display:block}#note{color:rgb(0,0,0)}#wrap:has(#panel:target) #note{color:rgb(1,2,3)}a{display:inline-block;width:40px;height:16px}</style><div id=wrap><a id=a href=\"#panel\">open</a><a id=z href=\"#\">close</a><div id=panel>panel</div><span id=note>note</span></div><button id=under>u</button><button id=over>o</button>"
+        let live = live_test_of(html, 400, 300)?
+        let _ = live.frame(1_000_000_000)
+        let under = live_test_node(live, "under")
+        let over = live_test_node(live, "over")
+        let a = live_test_node(live, "a")
+        let z = live_test_node(live, "z")
+        let note = live_test_node(live, "note")
+        // Both buttons cover (40, 25): the one painted on top gets the hover.
+        let p = model.Point.new(40.0, 25.0)
+        assert live.pointer_moved(p)
+        let _ = live.frame(1_000_000_000)
+        assert live.hover_selector() == .Some("#over")
+        assert live_test_style(live, over, "color") == "rgb(0, 0, 255)"
+        assert live_test_style(live, under, "color") != "rgb(255, 0, 0)"
+        // Following #panel shows it and reaches the :has(:target) rule; "#" takes the target away.
+        let pa = live_test_center(live, a)
+        let pz = live_test_center(live, z)
+        assert live_test_style(live, note, "color") == "rgb(0, 0, 0)"
+        live.pointer_pressed(pa)
+        live.pointer_released(pa)
+        let _ = live.frame(2_000_000_000)
+        assert live_test_style(live, note, "color") == "rgb(1, 2, 3)"
+        match doc.find_element_by_selector(live.page, "#panel") { .Some(hit) => assert hit.rect.w > 0.0, .None => assert false }
+        live.pointer_pressed(pz)
+        live.pointer_released(pz)
+        let _ = live.frame(3_000_000_000)
+        assert live_test_style(live, note, "color") == "rgb(0, 0, 0)"
+        match doc.find_element_by_selector(live.page, "#panel") { .Some(hit) => assert hit.rect.w == 0.0, .None => assert true }
+        live.free()
+    }
+}
