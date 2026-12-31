@@ -14,7 +14,7 @@ other program is in tools/tabs_window.py, which runs here too."""
 import argparse, ctypes, json, os, pathlib, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
-PARTS = "hands,typing,clipboard,rude,drop,dialog,disk,gpu,cards"
+PARTS = "hands,typing,clipboard,rude,drop,dialog,disk,gpu,cards,live"
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument("--napkin", default=str(HERE / "target/release/napkin")); ap.add_argument("--out"); ap.add_argument("--only", default=PARTS)
 ap.add_argument("--inside", help=argparse.SUPPRESS); a = ap.parse_args()
@@ -485,11 +485,65 @@ def cards():
     w.until("one that comes back draws again", lambda st: not st["frame"]["byCpu"], lambda st: st["frame"], seconds=15); print("       after", round(time.time() - from_, 2), "s"); time.sleep(0.5); w.state(); much = difference(before, w.picture("cards-back")); check("gone: the same picture", much < 1260000 * 0.004, much); check("stall: ends in order", w.quit() == 0, told("stall")[-500:])
 
 
+# ---- live preview
+
+
+LIVE_PAGE = """<!doctype html>
+<html><head><meta charset="utf-8"><title>Live test</title><meta name="canvas-viewport" content="400x300">
+<style>
+  html, body { margin: 0; font-family: sans-serif; background: #101012; color: #eee; }
+  #box { width: 30px; height: 30px; background: #e11; animation: slide 2s linear infinite alternate; }
+  @keyframes slide { from { transform: translateX(0px); } to { transform: translateX(120px); } }
+  #btn { display: inline-block; margin: 6px; padding: 6px 12px; background: #333; color: #eee; border: 1px solid #777; }
+  #btn:hover { background: #ff0; color: #000; }
+  #chk { width: 18px; height: 18px; margin: 6px; }
+  #name { margin: 6px; }
+  input:focus { outline: 3px solid #2af; }
+  .spacer { height: 480px; }
+  #bottom { height: 40px; background: #44f; }
+</style></head>
+<body><div id="box"></div><button id="btn">Press</button><input id="chk" type="checkbox"><input id="name" type="text" value=""><div class="spacer"></div><div id="bottom">Bottom</div></body></html>"""
+
+
+def live():
+    folder = ROOT / "live"; folder.mkdir(); (folder / "01-live.html").write_text(LIVE_PAGE)
+    w = Window(folder); st = w.until("the artboard is on the board", lambda st: len(st["cards"]) == 1, lambda st: len(st["cards"])); c = w.card()
+    w.click(*middle(c)); st = w.until("a click selects it", lambda st: st["selected_cards"] == [c["id"]], lambda st: st["selected_cards"])
+    check("the Live button is offered while one artboard is selected", any(t["id"] == "live" for t in st["hud_targets"]), [t["id"] for t in st["hud_targets"]])
+    st = w.ask("click_hud", id="live"); w.until("Live starts playing the artboard", lambda st: st["live"] is not None and st["live"]["animating"], lambda st: st["live"])
+    f0 = w.state()["frame"]["shown"]; one = w.picture("live-0"); time.sleep(0.6); st = w.state(); two = w.picture("live-1")
+    check("the animation runs frames on its own", st["frame"]["shown"] - f0 >= 3, (f0, st["frame"]["shown"]))
+    check("the moving box is somewhere else a moment later", difference(one, two) > 200, difference(one, two))
+    def rect(sel):
+        r = w.ask("element_rect", card_id=c["id"], selector=sel)["screen"]; return r, f"{round(r['w'])}x{round(r['h'])}+{round(r['x'])}+{round(r['y'] + TOP)}"
+    r, crop = rect("#btn"); check("the button is on screen inside the artboard", r["w"] > 20 and 0 <= r["x"] < 1400, r)
+    w.to(40, 700); before = w.picture("live-hover-before"); w.to(r["x"] + r["w"] / 2, r["y"] + r["h"] / 2); time.sleep(0.3)
+    st = w.until("the pointer hovers the button", lambda st: (st["live"] or {}).get("hover") == "#btn", lambda st: st["live"]); after = w.picture("live-hover")
+    check("hover styles show on it", difference(before, after, crop) > 200, difference(before, after, crop))
+    r, crop = rect("#chk"); before = w.picture("live-check-before"); w.click(r["x"] + r["w"] / 2, r["y"] + r["h"] / 2); time.sleep(0.3); st = w.state(); after = w.picture("live-checked")
+    check("a click checks the check box", st["live"] is not None and difference(before, after, crop) > 100, (st["live"], difference(before, after, crop)))
+    r, crop = rect("#name"); w.click(r["x"] + r["w"] / 2, r["y"] + r["h"] / 2); time.sleep(0.2)
+    st = w.until("a click focuses the text field", lambda st: (st["live"] or {}).get("editing_text") is True, lambda st: st["live"]); before = w.picture("live-type-before")
+    x("type", "--delay", "30", "hola"); time.sleep(0.4); after = w.picture("live-typed")
+    check("typing goes into the field", difference(before, after) > 50, difference(before, after))
+    keys("Escape"); st = w.until("Escape leaves live mode", lambda st: st["live"] is None, lambda st: st["live"])
+    check("and selects the artboard again", st["selected_cards"] == [c["id"]], st["selected_cards"])
+    keys("l"); w.until("L plays it again", lambda st: st["live"] is not None and st["live"]["card_id"] == c["id"], lambda st: st["live"])
+    w.to(700, 500); before = w.state()["live"]["scroll_y"]; top = w.picture("live-scroll-before")
+    for _ in range(4): x("click", 5); time.sleep(0.08)
+    st = w.until("the wheel scrolls the page down", lambda st: st["live"]["scroll_y"] > before + 40, lambda st: st["live"])
+    check("and the page below comes into view", difference(top, w.picture("live-scrolled")) > 1000, difference(top, w.picture("live-scrolled")))
+    keys("Escape"); w.until("Escape leaves again", lambda st: st["live"] is None, lambda st: st["live"])
+    keys("l"); w.until("L plays it once more", lambda st: st["live"] is not None, lambda st: st["live"])
+    w.click(60, 810); w.until("a click outside the artboard leaves live mode", lambda st: st["live"] is None, lambda st: st["live"])
+    check("live: ends in order", w.quit() == 0)
+
+
 def inside():
     """One part, in an Xvfb and a D-Bus session of its own."""
     part = a.only
     if OUT: OUT.mkdir(parents=True, exist_ok=True)
-    try: {"hands": hands, "typing": typing, "clipboard": clipboard, "rude": rude, "drop": drop, "dialog": dialog, "disk": disk, "gpu": gpu, "cards": cards}[part]()
+    try: {"hands": hands, "typing": typing, "clipboard": clipboard, "rude": rude, "drop": drop, "dialog": dialog, "disk": disk, "gpu": gpu, "cards": cards, "live": live}[part]()
     except (OSError, LookupError, ValueError, TypeError, subprocess.SubprocessError) as why: check(f"{part} to the end", False, repr(why))
     finally:
         for w in list(WINDOWS): w.p.kill(); w.p.wait()

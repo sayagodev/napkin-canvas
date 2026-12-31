@@ -30,6 +30,9 @@ pub const HUD_ZOOM_FIT: str = "zoom-fit"
 pub const HUD_MINIMAP: str = "minimap"
 /// The `Editing artboard · Esc to exit` pill.
 pub const HUD_EXIT_EDIT: str = "exit-edit"
+/// Shows the Live Preview button (one artboard selected) and stops playing.
+pub const HUD_LIVE: str = "live"
+pub const HUD_EXIT_LIVE: str = "exit-live"
 /// The inspector panel background (swallows clicks that miss its buttons).
 pub const HUD_INSPECTOR: str = "inspector"
 pub const HUD_INSPECTOR_EDIT_TEXT: str = "inspector:edit-text"
@@ -177,7 +180,7 @@ priv fn is_finite_card(card: model.Card) -> bool {
 pub fn draw_hud(mut c: gfx.Canvas, state: SceneState, mut ui: Ui) -> Vec<HudHitTarget> needs { sk.Lib } {
     let h: Hud = Hud { s: state, theme: state.theme, l: Layout.new(state.viewport, state.show_fps) }
     let targets: Vec<HudHitTarget> = Vec.with_capacity(48)
-    if state.active_artboard() is .Some(_) { draw_edit_pill(h, mut c, mut ui, mut targets) }
+    if state.active_artboard() is .Some(_) { draw_edit_pill(h, mut c, mut ui, mut targets) } else if state.live_card is .Some(_) { draw_live_pill(h, mut c, mut ui, mut targets) }
     draw_top_right(h, mut c, mut ui, mut targets)
     draw_toast(h, mut c, mut ui, mut targets)
     draw_toolbar(h, mut c, mut ui, mut targets)
@@ -347,6 +350,7 @@ priv enum Icon {
     Moon
     Sun
     Page
+    Play
 }
 
 /// Text button with a leading icon.
@@ -359,13 +363,26 @@ priv fn draw_button(h: Hud, mut c: gfx.Canvas, mut ui: Ui, r: SkRect, label: vie
         .Moon => draw_moon(mut c, x + 7.0, r.cy(), color),
         .Sun => draw_sun(mut c, x + 7.0, r.cy(), color),
         .Page => draw_doc_icon(mut c, x + 7.0, r.cy(), color),
+        .Play => draw_play_icon(mut c, x + 7.0, r.cy(), color),
     }
     put_text(mut c, mut ui, font, label, x + 18.0, r.cy(), color)
+}
+
+priv fn draw_play_icon(mut c: gfx.Canvas, x: f32, cy: f32, color: gfx.Color) needs { sk.Lib } {
+    let tri: gfx.Path = gfx.Path.new()
+    tri.move_to(x - 2.5, cy - 4.5)
+    tri.line_to(x + 4.5, cy)
+    tri.line_to(x - 2.5, cy + 4.5)
+    tri.close()
+    c.draw_path(tri, gfx.Paint.fill(color))
 }
 
 // ---- top left
 
 priv const EDIT_PILL_W: f32 = 196.0
+priv const LIVE_PILL_W: f32 = 198.0
+/// The green of a page that is being played.
+pub const LIVE_COLOR: gfx.Color = gfx.rgb(0x10b981)
 
 /// Says that an artboard is being edited, and is the way out.
 priv fn draw_edit_pill(h: Hud, mut c: gfx.Canvas, mut ui: Ui, mut targets: Vec<HudHitTarget>) needs { sk.Lib } {
@@ -373,6 +390,15 @@ priv fn draw_edit_pill(h: Hud, mut c: gfx.Canvas, mut ui: Ui, mut targets: Vec<H
     draw_pill(mut c, r, h.theme.accent, .None)
     put_centered(mut c, mut ui, ui_font(ui, 12.0, .Medium), "Editing artboard · Esc to exit", r.cx(), r.cy(), PURE_WHITE)
     targets.push(hit(HUD_EXIT_EDIT, r))
+}
+
+/// Says that an artboard is being played in Live Preview, and is the way out.
+priv fn draw_live_pill(h: Hud, mut c: gfx.Canvas, mut ui: Ui, mut targets: Vec<HudHitTarget>) needs { sk.Lib } {
+    let r: SkRect = SkRect.xywh(HUD_MARGIN, HUD_MARGIN, LIVE_PILL_W, BAR_H)
+    draw_pill(mut c, r, LIVE_COLOR, .None)
+    c.draw_circle(r.l + 14.0, r.cy(), 3.5, gfx.Paint.fill(PURE_WHITE))
+    put_centered(mut c, mut ui, ui_font(ui, 12.0, .Medium), "Live preview · Esc to exit", r.cx() + 4.0, r.cy(), PURE_WHITE)
+    targets.push(hit(HUD_EXIT_LIVE, r))
 }
 
 // ---- top right
@@ -415,8 +441,19 @@ priv fn draw_top_right(h: Hud, mut c: gfx.Canvas, mut ui: Ui, mut targets: Vec<H
     targets.push(hit(HUD_THEME_TOGGLE, h.l.theme_toggle))
     draw_button(h, mut c, mut ui, h.l.export_pdf, "PDF", .Page)
     targets.push(hit(HUD_EXPORT_PDF, h.l.export_pdf))
-    let free_from: f32 = HUD_MARGIN + if h.s.active_artboard() is .Some(_) { EDIT_PILL_W + 12.0 } else { 0.0 }
-    let right_anchor: f32 = if h.s.show_fps && (std.os.target() is .Windows) { h.l.fps.l } else { h.l.export_pdf.l }
+    // The Live button sits just left of PDF while one artboard is selected and nothing is played.
+    let live_rect: Option<SkRect> = if h.s.can_go_live && h.s.live_card is .None {
+        .Some(SkRect.xywh(h.l.export_pdf.l - 8.0 - 62.0, HUD_MARGIN, 62.0, BAR_H))
+    } else {
+        .None
+    }
+    if live_rect is .Some(btn) {
+        draw_button(h, mut c, mut ui, btn, "Live", .Play)
+        targets.push(hit(HUD_LIVE, btn))
+    }
+    let pill_w: f32 = if h.s.active_artboard() is .Some(_) { EDIT_PILL_W } else if h.s.live_card is .Some(_) { LIVE_PILL_W } else { 0.0 }
+    let free_from: f32 = HUD_MARGIN + if pill_w > 0.0 { pill_w + 12.0 } else { 0.0 }
+    let right_anchor: f32 = if live_rect is .Some(btn) { btn.l } else if h.s.show_fps && (std.os.target() is .Windows) { h.l.fps.l } else { h.l.export_pdf.l }
     let right: f32 = right_anchor - 10.0
     if h.s.update is .Some(label) { right = draw_update_pill(mut c, mut ui, theme, label, HUD_UPDATE, free_from, right, cy, mut targets) }
     draw_agent_strip(h, mut c, mut ui, free_from, right, cy, mut targets)

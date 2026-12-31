@@ -53,6 +53,7 @@ If you like to draw designs by hand, a design tool will suit you better. The dra
 1. **Ask.** Tell your agent what to make. Each `.html` file it writes appears on the board as one design, called an artboard. Ask for five variants and you see five, side by side.
 2. **Look and point.** Double-click an artboard, click an element, press `M` and type `@agent make this two lines`. The agent gets the note with the file and the line. It can also ask what you have selected, so "make this bigger" means the thing you clicked.
 3. **Fix small things yourself.** Type over a text, move a box, change its size. Only those bytes of the file change, so the agent goes on from your version and `git diff` stays short.
+4. **Try it live.** Select an artboard and press `L` (or the **Live** button) to play it in place: CSS animations run, and you can hover, click, type and scroll the page as HTML and CSS allow. `Esc` goes back to the board.
 
 Several agents can work on one board. Each has a cursor with its name, and an agent can reserve an artboard so that the others leave it alone.
 
@@ -276,7 +277,7 @@ The Rust version is a little faster at changing a text in an open page. It also 
 
 ## Limits
 
-- **No JavaScript in artboards.** What a script would draw is missing. Animations do not run: a page shows the state they end in.
+- **No JavaScript in artboards.** What a script would draw is missing. On the board a page shows the end of its animations; **Live Preview** (select an artboard and press `L`) plays CSS animations and takes hover, clicks, typing and scrolling, but runs no scripts either.
 - **It is not Chrome.** The engine is our own and young. It passes 17,880 of the 18,184 tests (98%) that we count from [Web Platform Tests](https://web-platform-tests.org). [What looks different](docs/DIFFERENCES.md) lists what you can still notice. If a design has to match Chrome exactly, check it in Chrome.
 - **The app is for Macs with Apple Silicon and macOS 15 or later, Linux with X11 or XWayland, and Windows 10 or 11 (x86-64).** On Linux you build it yourself; on Linux and Windows it does not update itself yet, and image cards show no HEIC, AVIF or TIFF. Other systems can use the board in a browser.
 - **Apple has not checked the app.** There is no Apple developer account behind it, so it is not notarized. macOS refuses a copy from a browser until you [allow it](#with-the-zip).

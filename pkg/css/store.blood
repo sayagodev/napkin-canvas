@@ -201,6 +201,13 @@ priv struct Db {
     page_scrolls: bool = false
     /// `Input.box_scrolls`
     box_scrolls: bool = false
+    /// `Input.live`: the page is being played, and the clock and pointer state it is read with.
+    playing: bool = false
+    play_time: f64 = 0.0
+    hover: Vec<u32> = []
+    active: Vec<u32> = []
+    focus: u32 = NONE
+    focus_visible: bool = false
     toks: Vec<Tok> = []
     /// The window being parsed.
     at: u32 = 0

@@ -108,6 +108,9 @@ pub fn draw_world_overlays(mut c: gfx.Canvas, state: SceneState, mut ui: Ui) nee
     let o: Overlays = Overlays { s: state, theme: state.theme, cam: state.effective_camera() }
     enter_screen(mut c, o.cam)
     if state.active_artboard() is .Some(card) { draw_edit_focus(o, mut c, card) }
+    if state.live_card is .Some(id) {
+        if state.board.card(id) is .Some(card) { draw_live_focus(o, mut c, card) }
+    }
     draw_element_pins(o, mut c)
     draw_card_hover(o, mut c)
     draw_card_selection(o, mut c)
@@ -192,6 +195,14 @@ priv fn draw_connect_port(o: Overlays, mut c: gfx.Canvas, edge: f32, p: Pt, hot:
     let plus: gfx.Paint = round_stroke(if hot { PURE_WHITE } else { selection }, 1.5)
     c.draw_line(p.x - arm, p.y, p.x + arm, p.y, plus)
     c.draw_line(p.x, p.y - arm, p.x, p.y + arm, plus)
+}
+
+/// A ring around the artboard being played in Live Preview.
+priv fn draw_live_focus(o: Overlays, mut c: gfx.Canvas, card: model.Card) needs { sk.Lib } {
+    let sr: SkRect = on_screen_rect(o, card.rect())
+    if !is_near_view(o, sr, 24.0) { return }
+    let color: gfx.Color = gfx.rgb(0x10b981)
+    put_rrect(mut c, sr.outset(2.0, 2.0), card_corner(card, o.cam.z.to_f32()) * o.cam.z.to_f32() + 4.0, gfx.Paint.stroke(color, 2.0))
 }
 
 priv fn draw_card_hover(o: Overlays, mut c: gfx.Canvas) needs { sk.Lib } {

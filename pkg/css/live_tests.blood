@@ -1,0 +1,115 @@
+namespace css
+
+// Pages that are played: `:hover`, `:active`, `:focus` and the clock of animations.
+
+priv fn live_styles(t: dom.Tree, css: str, live: LiveState) -> Styles {
+    let sheets: Vec<Sheet> = [Sheet { text: css.clone(), base: "file:///t/" }]
+    compute(t, Input { sheets, env: Env { width: 1000.0, height: 800.0 }, base: "file:///t/", live: .Some(live.clone()) })
+}
+
+priv fn live_prop(t: dom.Tree, css: str, live: LiveState, selector: str, property: str) -> str {
+    let s = live_styles(t, css, live)
+    let out = ""
+    for id in query(t, selector) ?? [] {
+        if s.entries[id.to_u64()].style != NONE {
+            if out.len() > 0 { out.push(" | ") }
+            out.push(text_of(s, s.entries[id.to_u64()].style, property))
+        }
+    }
+    out
+}
+
+priv fn live_chain(t: dom.Tree, id: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let p = id
+    while p != NONE {
+        out.push(p)
+        p = t.nodes[p.to_u64()].parent
+    }
+    out
+}
+
+priv fn live_id(t: dom.Tree, selector: str) -> u32 {
+    match query(t, selector) { .Some(ids) => if ids.len() > 0 { ids[0] } else { NONE }, .None => NONE }
+}
+
+test "hover, active and focus match only while the page is played" {
+    let t = dom.parse("<div class=w><button class=b>x</button></div>")
+    let css = ".b:hover { color: red } .b:active { color: blue } .b:focus { color: lime } .b:focus-visible { outline-color: red } .w:focus-within { color: yellow }"
+    let b = live_id(t, ".b")
+    assert live_prop(t, css, LiveState {}, ".b", "color") == "rgb(0, 0, 0)"
+    assert live_prop(t, css, LiveState { hover: live_chain(t, b) }, ".b", "color") == "rgb(255, 0, 0)"
+    assert live_prop(t, css, LiveState { active: live_chain(t, b) }, ".b", "color") == "rgb(0, 0, 255)"
+    let focus = LiveState { focus: b, focus_visible: false }
+    assert live_prop(t, css, focus, ".b", "color") == "rgb(0, 255, 0)"
+    assert live_prop(t, css, focus, ".b", "outline-color") == "rgb(0, 255, 0)"
+    assert live_prop(t, css, LiveState { focus: b, focus_visible: true }, ".b", "outline-color") == "rgb(255, 0, 0)"
+    assert live_prop(t, css, focus, ".w", "color") == "rgb(255, 255, 0)"
+    assert live_prop(t, css, LiveState {}, ".w", "color") == "rgb(0, 0, 0)"
+}
+
+test "hover on an ancestor" {
+    let t = dom.parse("<ul class=list><li class=row>x")
+    let row = live_id(t, ".row")
+    let list = live_id(t, ".list")
+    let up = live_chain(t, row)
+    assert live_prop(t, ".list:hover .row { color: red }", LiveState { hover: up }, ".row", "color") == "rgb(255, 0, 0)"
+    let at_list = live_chain(t, list)
+    assert !at_list.contains(row)
+    assert live_prop(t, ".row:hover { color: red }", LiveState { hover: at_list }, ".row", "color") == "rgb(0, 0, 0)"
+}
+
+test "an animation runs on the clock of a played page" {
+    let t = dom.parse("<p>x")
+    let css = "@keyframes a { from { opacity: 0 } to { opacity: 1 } } p { animation: a 10s linear infinite }"
+    let p = live_id(t, "p")
+    let s = live_styles(t, css, LiveState { now: 2.5 })
+    assert text_of(s, s.entries[p.to_u64()].style, "opacity") == "0.25"
+    assert s.animating
+    let s2 = live_styles(t, css, LiveState { now: 12.5 })
+    assert text_of(s2, s2.entries[p.to_u64()].style, "opacity") == "0.25"
+    // Still pages show the start of an endless one and do not animate.
+    let still = compute(t, Input { sheets: [Sheet { text: css, base: "file:///t/" }], env: Env { width: 1000.0, height: 800.0 }, base: "file:///t/" })
+    assert text_of(still, still.entries[p.to_u64()].style, "opacity") == "0"
+    assert !still.animating
+}
+
+test "a finite animation ends and stops asking for frames" {
+    let t = dom.parse("<p>x")
+    let css = "@keyframes a { from { opacity: 0 } to { opacity: 0.5 } } p { animation: a 2s 1s linear forwards }"
+    let p = live_id(t, "p")
+    let s = live_styles(t, css, LiveState { now: 0.5 })
+    // During the delay it fills backwards only if it says so: it does not.
+    assert text_of(s, s.entries[p.to_u64()].style, "opacity") == "1"
+    assert s.animating
+    let mid = live_styles(t, css, LiveState { now: 2.0 })
+    assert text_of(mid, mid.entries[p.to_u64()].style, "opacity") == "0.25"
+    assert mid.animating
+    let over = live_styles(t, css, LiveState { now: 5.0 })
+    assert text_of(over, over.entries[p.to_u64()].style, "opacity") == "0.5"
+    assert !over.animating
+}
+
+test "paused animations do not run" {
+    let t = dom.parse("<p>x<b>y")
+    let css = "@keyframes a { from { left: 0px } to { left: 100px } } p { position: relative; animation: a 4s linear infinite paused } b { position: relative; animation: a 4s -1s linear paused }"
+    let s = live_styles(t, css, LiveState { now: 3.0 })
+    assert text_of(s, s.entries[live_id(t, "p").to_u64()].style, "left") == "0px"
+    assert text_of(s, s.entries[live_id(t, "b").to_u64()].style, "left") == "25px"
+    assert !s.animating
+}
+
+test "alternating and delayed animations on the clock" {
+    let t = dom.parse("<p>x<b>y")
+    let css = "@keyframes a { from { opacity: 0 } to { opacity: 1 } } p { animation: a 4s linear infinite alternate } b { animation: a 4s 2s linear infinite }"
+    let p = live_id(t, "p")
+    let b = live_id(t, "b")
+    let s = live_styles(t, css, LiveState { now: 6.0 })
+    // 6s of a 4s alternate animation: half way back.
+    assert text_of(s, s.entries[p.to_u64()].style, "opacity") == "0.5"
+    assert s.animating
+    // 3s into one with a 2s delay.
+    let s2 = live_styles(t, css, LiveState { now: 5.0 })
+    assert text_of(s2, s2.entries[b.to_u64()].style, "opacity") == "0.75"
+    assert s2.animating
+}

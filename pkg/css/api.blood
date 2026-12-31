@@ -58,8 +58,26 @@ pub struct Units {
     script_script: f32 = 0.5041
 }
 
+/// What a person is doing to a page while it is played: the clock of its animations and the elements
+/// the pointer and the keyboard are on. Without it every page is still: animations show their end,
+/// and nothing is hovered, pressed or focused.
+pub struct LiveState {
+    /// Seconds since the page began playing.
+    pub now: f64 = 0.0
+    /// The element under the pointer and its ancestors.
+    pub hover: Vec<u32> = []
+    /// The element held down and its ancestors.
+    pub active: Vec<u32> = []
+    /// The element that has the focus, or `NONE`.
+    pub focus: u32 = NONE
+    /// Whether the keyboard put the focus there: `:focus-visible`.
+    pub focus_visible: bool = false
+}
+
 pub struct Input {
     sheets: Vec<Sheet> = []
+    /// Play the page: the clock and what the pointer and keyboard are on: see `LiveState`.
+    live: Option<LiveState> = .None
     /// Text of `@import`ed files by absolute URL. A missing one is skipped.
     imports: Map<str, str> = Map.new()
     env: Env

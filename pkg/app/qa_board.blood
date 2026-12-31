@@ -30,6 +30,16 @@ priv struct QaCardText { card_id: str, text: str, caret: u64, selection: Option<
 priv struct QaElement { ok: bool = true, element: model.ElementHit, screen: QaRect }
 
 @derive(std.Json)
+priv struct QaLive {
+    card_id: str
+    animating: bool
+    editing_text: bool
+    scroll_y: f64
+    focused: Option<str>
+    hover: Option<str>
+}
+
+@derive(std.Json)
 priv struct QaState {
     ok: bool = true
     screen: str = "board"
@@ -50,6 +60,7 @@ priv struct QaState {
     hovered_element: Option<model.ElementHit>
     inline_editor: Option<QaInline>
     card_editor: Option<QaCardText>
+    live: Option<QaLive>
     agents: Vec<model.AgentPresence>
     claims: Vec<model.Claim>
     toast: Option<str>
@@ -82,6 +93,7 @@ pub fn BoardView.on_qa(mut v: BoardView, mut ui: render.Ui, q: QaCommand) -> Opt
         "wheel" => {
             let at = model.Point.new(q.x ?? 720.0, q.y ?? 450.0)
             v.on_pointer_moved(mut ui, at)
+            if v.live is .Some(_) && !q.zoom && v.live_wheel(q.dx, q.dy) { return .None }
             let camera = v.it.camera
             v.it.on_wheel(q.dx, q.dy, at, q.zoom)
             if v.it.camera != camera { v.camera_moved_ns = .Some(mac.now_ns()) }
@@ -141,13 +153,16 @@ fn BoardView.qa_state(v: BoardView, window: QaWindow) -> QaState needs { mac.Sys
         let selection: Option<Vec<u64>> = if open.editor.selected_range() is .Some((from, to)) { .Some([from, to]) } else { .None }
         card_text = .Some(QaCardText { card_id: open.editor.artboard_id.clone(), text: open.editor.buffer.clone(), caret: open.editor.cursor, selection })
     }
+    let live: Option<QaLive> = if v.live is .Some(l) {
+        .Some(QaLive { card_id: l.card_id.clone(), animating: l.animating, editing_text: l.editing_text, scroll_y: l.page_scroll.y, focused: l.focus_selector(), hover: l.hover_selector() })
+    } else { .None }
     let (w, h) = viewport()
     QaState {
         window: window.clone(), server: v.server_url.clone(), window_id: mac.window_id(), viewport: [w, h], scale_factor: mac.scale_factor(),
         theme: if v.theme.is_dark() { "dark" } else { "light" }, board_name: v.name.clone(),
         camera: QaCamera { x: camera.x, y: camera.y, z: camera.z }, tool: tool_name(v.it.tool), fps: v.fps, frame: v.stats.clone(),
         active_artboard_id: v.it.active_artboard_id.clone(), selected_cards: v.it.selected_cards.clone(),
-        selected_element: v.it.selected_element.clone(), hovered_element: v.it.hovered_element.clone(), inline_editor: inline, card_editor: card_text,
+        selected_element: v.it.selected_element.clone(), hovered_element: v.it.hovered_element.clone(), inline_editor: inline, card_editor: card_text, live,
         agents: v.agents.clone(), claims: v.claims.clone(), toast: if v.toast is .Some(t) { .Some(t.text.clone()) } else { .None },
         save_error: v.save_error.clone(), cards, hud_targets: boxes(v.targets),
     }

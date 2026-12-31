@@ -1,0 +1,850 @@
+/// Live Preview: plays one artboard in place.
+///
+/// While an artboard is live, its CSS animations run on a clock begun when live mode was entered,
+/// and the pointer and the keyboard work the page: `:hover`, `:active` and `:focus` follow them,
+/// check boxes, radio buttons, `<details>` and labels change state, text fields take typing, and
+/// the page and its scroll containers scroll. There is no script engine: what a script would do
+/// stays undone.
+namespace app
+
+/// What the pointer is over, for the cursor.
+pub enum LiveCursor { Default, Pointer, Text }
+
+/// One artboard being played.
+pub struct LiveMode {
+    pub card_id: str,
+    page: doc.ArtboardDoc,
+    engine: doc.Engine,
+    /// When live mode began: the animation clock counts from here.
+    started_ns: u64,
+    /// The recorded page as it is now. Retain and free it like a `sk.Recorded`.
+    picture: sk.Recorded = sk.NO_RECORDED,
+    /// The element under the pointer and its ancestors.
+    hover: Vec<u32> = [],
+    /// The element held down and its ancestors.
+    active: Vec<u32> = [],
+    /// The element with the keyboard focus, or `dom.NONE`.
+    focus: u32 = dom.NONE,
+    focus_visible: bool = false,
+    /// What the pointer went down on, until it is let go.
+    pressed: Option<u32> = .None,
+    press_css: model.Point = model.Point { x: 0.0, y: 0.0 },
+    /// Keys go into the focused text field.
+    pub editing_text: bool = false,
+    /// Scroll offset of the page and of scroll containers, in CSS px, as node id.
+    page_scroll: model.Point = model.Point { x: 0.0, y: 0.0 },
+    box_scroll: Map<u32, model.Point> = Map.new(),
+    /// The picture has to be made again: state changed.
+    dirty: bool = true,
+    /// The picture has to cascade again, not only lay out: styles may have changed.
+    restyle: bool = true,
+    /// An animation is still running: another frame is wanted soon.
+    pub animating: bool = false,
+    pub cursor: LiveCursor = .Default,
+}
+
+/// Loads an artboard to play it. `path` is its `.html` file on disk.
+pub fn LiveMode.open(card: model.Card, path: str, now_ns: u64) -> Option<LiveMode> needs { sk.Lib, std.sys.Fs } {
+    let engine = doc.Engine.new()
+    let page = match (try doc.ArtboardDoc.from_file(mut engine, path, card.viewport_or_default(), 1.0)) {
+        .Ok(found) => move found
+        .Err(_) => {
+            engine.free()
+            return .None
+        }
+    }
+    .Some(LiveMode { card_id: card.id.clone(), page: move page, engine: move engine, started_ns: now_ns })
+}
+
+pub fn LiveMode.free(move m: LiveMode) needs { sk.Lib } {
+    let LiveMode { page, engine, picture, .. } = move m
+    picture.free()
+    page.free()
+    engine.free()
+}
+
+pub fn LiveMode.picture(m: LiveMode) -> sk.Recorded { m.picture }
+
+/// Brings the picture up to date when the clock or the state changed it, and says whether an
+/// animation is still running: another frame is then wanted soon.
+pub fn LiveMode.frame(mut m: LiveMode, now_ns: u64) -> bool needs { sk.Lib } {
+    if m.dirty || m.animating { m.rebuild(now_ns) }
+    m.animating
+}
+
+/// Lays the page out again as the state says, scrolls it, and records it into a new picture.
+fn LiveMode.rebuild(mut m: LiveMode, now_ns: u64) needs { sk.Lib } {
+    let elapsed = now_ns.saturating_sub(m.started_ns).to_f64() / 1_000_000_000.0
+    let live = css.LiveState { now: elapsed, hover: m.hover.clone(), active: m.active.clone(), focus: m.focus, focus_visible: m.focus_visible }
+    if m.restyle || m.animating {
+        m.page.restyle_live(mut m.engine, live)
+        m.animating = m.page.styles.animating
+        m.restyle = false
+    } else {
+        m.page.relayout_live(mut m.engine, live)
+    }
+    m.apply_scroll()
+    m.dirty = false
+    let drawn = try { render.record_doc_picture(mut m.engine, m.page, false)? }
+    match drawn {
+        .Ok(fresh) => {
+            m.picture.free()
+            m.picture = fresh
+        }
+        .Err(_) => {}
+    }
+}
+
+/// Moves the boxes inside scroll containers, and the page's below the root, to where the scroll
+/// offsets say. Boxes move, so hit-testing follows them; styles and text do not change.
+fn LiveMode.apply_scroll(mut m: LiveMode) {
+    let count = m.page.layout.boxes.len()
+    for i in 1..count {
+        let dx = m.page_scroll.x
+        let dy = m.page_scroll.y
+        let free = !(m.page.styles.all[m.page.layout.boxes[i].style.to_u64()].position is .Fixed)
+        if free {
+            let up = m.page.layout.boxes[i].parent
+            while up != layout.NONE {
+                let ub = m.page.layout.boxes[up.to_u64()]
+                if m.page.styles.all[ub.style.to_u64()].position is .Fixed {
+                    free = false
+                    break
+                }
+                if !ub.anonymous && m.box_scroll.lookup(ub.node) is .Some(off) {
+                    dx += off.x
+                    dy += off.y
+                }
+                up = ub.parent
+            }
+        }
+        if free && (dx != 0.0 || dy != 0.0) {
+            m.page.layout.boxes[i].border.x -= dx.to_f32()
+            m.page.layout.boxes[i].border.y -= dy.to_f32()
+        }
+    }
+}
+
+// ---- pointers
+
+fn LiveMode.hits_at(m: LiveMode, css: model.Point) -> Vec<u32> {
+    let hits = doc.hit_test_stack(m.page, css.x, css.y)
+    let out: Vec<u32> = []
+    for h in hits {
+        if h.node_id < m.page.tree.nodes.len() {
+            out.push(h.node_id.to_u32())
+        }
+    }
+    out
+}
+
+fn LiveMode.tag_of(m: LiveMode, node: u32) -> str {
+    if node.to_u64() >= m.page.tree.nodes.len() { return "" }
+    m.page.tree.nodes[node.to_u64()].tag.clone()
+}
+
+fn LiveMode.attr_of(m: LiveMode, node: u32, name: str) -> Option<str> {
+    match m.page.tree.attr(node, name) {
+        .Some(v) => .Some(v.to_owned())
+        .None => .None
+    }
+}
+
+/// The node and its ancestors that are elements, innermost first.
+fn LiveMode.chain_up(m: LiveMode, node: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let p = node
+    while p != dom.NONE && p.to_u64() < m.page.tree.nodes.len() {
+        if m.page.tree.nodes[p.to_u64()].kind is .Element { out.push(p) }
+        let next = m.page.tree.nodes[p.to_u64()].parent
+        if next == p { break }
+        p = next
+    }
+    out
+}
+
+fn LiveMode.input_kind(m: LiveMode, node: u32) -> str {
+    (m.attr_of(node, "type") ?? "text").trim().ascii_lower_str()
+}
+
+fn LiveMode.is_text_field(m: LiveMode, node: u32) -> bool {
+    let tag = m.page.tree.nodes[node.to_u64()].tag
+    if tag == "textarea" { return true }
+    if tag != "input" { return false }
+    let kind = m.input_kind(node)
+    kind is "text" | "search" | "url" | "tel" | "email" | "password" | "number"
+}
+
+fn LiveMode.is_disabled(m: LiveMode, node: u32) -> bool {
+    m.page.tree.attr(node, "disabled") is .Some(_)
+}
+
+fn LiveMode.is_focusable(m: LiveMode, node: u32) -> bool {
+    if node.to_u64() >= m.page.tree.nodes.len() { return false }
+    let n = m.page.tree.nodes[node.to_u64()]
+    if !(n.kind is .Element) || !(n.ns is .Html) { return false }
+    if m.is_disabled(node) { return false }
+    let tag = n.tag
+    if tag == "input" {
+        return !(m.input_kind(node) is "hidden")
+    }
+    if tag is "button" | "select" | "textarea" | "summary" { return true }
+    if tag == "a" && m.attr_of(node, "href") is .Some(_) { return true }
+    m.attr_of(node, "tabindex") is .Some(_)
+}
+
+/// The nearest focusable element at or above `node`, or `dom.NONE`.
+fn LiveMode.focusable_from(m: LiveMode, node: u32) -> u32 {
+    let p = node
+    while p != dom.NONE {
+        if m.is_focusable(p) { return p }
+        let up = m.page.tree.nodes[p.to_u64()].parent
+        if up == p { break }
+        p = up
+    }
+    dom.NONE
+}
+
+fn LiveMode.is_interactive(m: LiveMode, node: u32) -> bool {
+    if node.to_u64() >= m.page.tree.nodes.len() { return false }
+    let n = m.page.tree.nodes[node.to_u64()]
+    if !(n.kind is .Element) || !(n.ns is .Html) { return false }
+    let tag = n.tag
+    if tag is "a" | "button" | "label" | "summary" | "input" | "select" | "textarea" { return true }
+    if m.attr_of(node, "tabindex") is .Some(_) { return true }
+    if (m.attr_of(node, "role") ?? "").ascii_lower_str() is "button" | "link" | "checkbox" | "tab" { return true }
+    false
+}
+
+fn LiveMode.cursor_at(m: LiveMode, target: u32) -> LiveCursor {
+    if target == dom.NONE { return .Default }
+    if m.is_text_field(target) { return .Text }
+    for n in m.chain_up(target) {
+        if m.is_text_field(n) { return .Text }
+        if m.is_interactive(n) { return .Pointer }
+    }
+    .Default
+}
+
+/// The pointer moved to `css` (CSS px of the artboard). Answers whether anything changed.
+pub fn LiveMode.pointer_moved(mut m: LiveMode, css: model.Point) -> bool {
+    let hits = m.hits_at(css)
+    let target = if hits.is_empty() { dom.NONE } else { hits[0] }
+    let next = if target == dom.NONE { [] } else { m.chain_up(target) }
+    let changed = false
+    if next != m.hover {
+        m.hover = next
+        m.restyle = true
+        m.dirty = true
+        changed = true
+    }
+    m.cursor = m.cursor_at(target)
+    changed
+}
+
+/// The pointer left the artboard.
+pub fn LiveMode.pointer_left(mut m: LiveMode) -> bool {
+    m.cursor = .Default
+    if m.hover.is_empty() { return false }
+    m.hover.clear()
+    m.restyle = true
+    m.dirty = true
+    true
+}
+
+/// The left button went down at `css`.
+pub fn LiveMode.pointer_pressed(mut m: LiveMode, css: model.Point) {
+    let hits = m.hits_at(css)
+    let target = if hits.is_empty() { dom.NONE } else { hits[0] }
+    m.pressed = if target == dom.NONE { .None } else { .Some(target) }
+    m.press_css = css
+    m.active = if target == dom.NONE { [] } else { m.chain_up(target) }
+    let f = m.focusable_from(target)
+    m.focus = f
+    m.focus_visible = false
+    m.editing_text = f != dom.NONE && m.is_text_field(f)
+    m.restyle = true
+    m.dirty = true
+}
+
+/// The left button came up at `css`: a click on the element it went down on activates it.
+pub fn LiveMode.pointer_released(mut m: LiveMode, css: model.Point) {
+    m.active.clear()
+    m.restyle = true
+    m.dirty = true
+    let was = std.mem.take(mut m.pressed)
+    let .Some(pressed) = was else { return }
+    if std.f64.abs(css.x - m.press_css.x) > 4.0 || std.f64.abs(css.y - m.press_css.y) > 4.0 { return }
+    let hits = m.hits_at(css)
+    let top = if hits.is_empty() { dom.NONE } else { hits[0] }
+    if top == pressed { m.activate(pressed) }
+}
+
+fn LiveMode.activate(mut m: LiveMode, node: u32) {
+    let at = node
+    while at != dom.NONE {
+        if m.try_activate(at) { return }
+        let up = m.page.tree.nodes[at.to_u64()].parent
+        if up == at { break }
+        at = up
+    }
+}
+
+/// Does what a click on `node` does to the page. Answers whether it did anything.
+fn LiveMode.try_activate(mut m: LiveMode, node: u32) -> bool {
+    if node.to_u64() >= m.page.tree.nodes.len() { return false }
+    if !(m.page.tree.nodes[node.to_u64()].kind is .Element) { return false }
+    let tag = m.page.tree.nodes[node.to_u64()].tag
+    match tag {
+        "input" => {
+            if m.is_disabled(node) { return true }
+            let kind = m.input_kind(node)
+            if kind == "checkbox" {
+                m.toggle_checked(node)
+                m.restyle = true
+                m.dirty = true
+                return true
+            }
+            if kind == "radio" {
+                m.check_radio(node)
+                m.restyle = true
+                m.dirty = true
+                return true
+            }
+            // Text fields took the focus when pressed; buttons have no script to run, and a click
+            // on one does nothing more.
+            if m.is_text_field(node) || kind is "submit" | "button" | "reset" | "image" | "file" | "range" | "color" { return true }
+            false
+        }
+        "label" => {
+            let control = m.label_control(node)
+            if control == dom.NONE { return true }
+            if m.try_activate(control) { return true }
+            if m.is_focusable(control) {
+                m.focus = control
+                m.focus_visible = false
+                m.editing_text = m.is_text_field(control)
+                m.restyle = true
+                m.dirty = true
+            }
+            true
+        }
+        "summary" => {
+            let up = m.page.tree.nodes[node.to_u64()].parent
+            if up != dom.NONE && m.page.tree.nodes[up.to_u64()].tag == "details" {
+                m.toggle_details(up)
+                m.restyle = true
+                m.dirty = true
+            }
+            true
+        }
+        "a" => {
+            if m.attr_of(node, "href") is .Some(href) {
+                if href.starts_with("#") && href.len() > 1 {
+                    m.page.set_target(href[1..].clone())
+                    m.restyle = true
+                    m.dirty = true
+                }
+                return true
+            }
+            false
+        }
+        "button" => true
+        _ => false
+    }
+}
+
+fn LiveMode.toggle_checked(mut m: LiveMode, node: u32) {
+    if m.attr_of(node, "checked") is .Some(_) {
+        m.page.tree.remove_attr(node, "checked")
+    } else {
+        m.page.tree.set_attr(node, "checked", "")
+    }
+}
+
+fn LiveMode.check_radio(mut m: LiveMode, node: u32) {
+    let name = m.attr_of(node, "name")
+    for i in 0..m.page.tree.nodes.len() {
+        let n = i.to_u32()
+        let el = m.page.tree.nodes[i]
+        if !(el.kind is .Element) || el.tag != "input" || m.input_kind(n) != "radio" { continue }
+        let same = match name {
+            .Some(want) => match m.attr_of(n, "name") { .Some(mine) => mine == want, .None => false }
+            .None => n == node
+        }
+        if same && m.attr_of(n, "checked") is .Some(_) { m.page.tree.remove_attr(n, "checked") }
+    }
+    m.page.tree.set_attr(node, "checked", "")
+}
+
+fn LiveMode.toggle_details(mut m: LiveMode, details: u32) {
+    if m.attr_of(details, "open") is .Some(_) {
+        m.page.tree.remove_attr(details, "open")
+    } else {
+        m.page.tree.set_attr(details, "open", "")
+    }
+}
+
+/// The form control a `<label>` stands for: the one its `for` names, or the first inside it.
+fn LiveMode.label_control(m: LiveMode, label: u32) -> u32 {
+    if m.attr_of(label, "for") is .Some(want) && !want.is_empty() {
+        for i in 0..m.page.tree.nodes.len() {
+            if m.page.tree.nodes[i].kind is .Element && m.attr_of(i.to_u32(), "id") is .Some(id) && id == want { return i.to_u32() }
+        }
+        return dom.NONE
+    }
+    let stack: Vec<u32> = []
+    let c = m.page.tree.nodes[label.to_u64()].first_child
+    while c != dom.NONE {
+        stack.push(c)
+        c = m.page.tree.nodes[c.to_u64()].next
+    }
+    while !stack.is_empty() {
+        let n = stack.pop() ?? dom.NONE
+        if n == dom.NONE { break }
+        let el = m.page.tree.nodes[n.to_u64()]
+        if el.kind is .Element {
+            if el.tag is "input" | "textarea" | "select" | "button" { return n }
+            let k = el.first_child
+            while k != dom.NONE {
+                stack.push(k)
+                k = m.page.tree.nodes[k.to_u64()].next
+            }
+        }
+    }
+    dom.NONE
+}
+
+// ---- keyboard
+
+/// Types `text` into the focused text field, or does nothing when none has the focus.
+pub fn LiveMode.type_text(mut m: LiveMode, text: str) -> bool {
+    if !m.editing_text { return false }
+    let .Some(value) = m.field_value(m.focus) else { return false }
+    let next = "$value$text"
+    m.set_field_value(m.focus, move next)
+    m.restyle = true
+    m.dirty = true
+    true
+}
+
+/// Takes the last character out of the focused text field.
+pub fn LiveMode.backspace(mut m: LiveMode) -> bool {
+    if !m.editing_text { return false }
+    let .Some(value) = m.field_value(m.focus) else { return false }
+    if value.is_empty() { return false }
+    let cut = value.floor_char_boundary(value.len() - 1)
+    let kept = value[0..cut].clone()
+    m.set_field_value(m.focus, move kept)
+    m.restyle = true
+    m.dirty = true
+    true
+}
+
+fn LiveMode.field_value(m: LiveMode, node: u32) -> Option<str> {
+    if node == dom.NONE { return .None }
+    let tag = m.page.tree.nodes[node.to_u64()].tag
+    if tag == "textarea" { return .Some(m.page.tree.text_content(node)) }
+    if tag == "input" { return .Some(m.attr_of(node, "value") ?? "") }
+    .None
+}
+
+fn LiveMode.set_field_value(mut m: LiveMode, node: u32, move text: str) {
+    if node == dom.NONE { return }
+    let tag = m.page.tree.nodes[node.to_u64()].tag
+    if tag == "textarea" {
+        let c = m.page.tree.nodes[node.to_u64()].first_child
+        let single = c != dom.NONE && m.page.tree.nodes[c.to_u64()].next == dom.NONE && m.page.tree.nodes[c.to_u64()].kind is .Text
+        if single {
+            m.page.tree.set_text(c, move text)
+        } else {
+            m.page.tree.set_text(node, move text)
+        }
+    } else if tag == "input" {
+        m.page.tree.set_attr(node, "value", text)
+    }
+}
+
+/// The focused element does what Enter or Space does to it: a check box toggles, a button or link
+/// is clicked. Answers whether it did anything.
+pub fn LiveMode.activate_focused(mut m: LiveMode) -> bool {
+    if m.editing_text || m.focus == dom.NONE { return false }
+    if !m.is_focusable(m.focus) { return false }
+    let before = m.dirty
+    m.activate(m.focus)
+    m.dirty && !before
+}
+
+/// Moves the keyboard focus to the next (or previous) focusable element in document order.
+pub fn LiveMode.focus_step(mut m: LiveMode, forward: bool) -> bool {
+    let order: Vec<u32> = []
+    for i in 0..m.page.tree.nodes.len() {
+        let n = i.to_u32()
+        if m.is_focusable(n) && m.page.layout.of_node.len() > n.to_u64() && m.page.layout.of_node[n.to_u64()] != layout.NONE { order.push(n) }
+    }
+    if order.is_empty() { return false }
+    let at: i64 = -1
+    for i in 0..order.len() {
+        if order[i] == m.focus { at = i.to_i64() }
+    }
+    let n = order.len().to_i64()
+    let next: i64 = if forward {
+        if at < 0 { 0 } else if at + 1 >= n { 0 } else { at + 1 }
+    } else {
+        if at <= 0 { n - 1 } else { at - 1 }
+    }
+    let node = order[next.to_u64()]
+    if m.focus == node && m.focus_visible { return false }
+    m.focus = node
+    m.focus_visible = true
+    m.editing_text = m.is_text_field(node)
+    m.restyle = true
+    m.dirty = true
+    true
+}
+
+// ---- scrolling
+
+/// A wheel or trackpad scroll of `dx` and `dy` CSS px at `css`: the innermost scroll container
+/// under it scrolls, or the page when there is none. Answers whether anything moved.
+pub fn LiveMode.wheel(mut m: LiveMode, css: model.Point, dx: f64, dy: f64) -> bool {
+    let hits = doc.hit_test_stack(m.page, css.x, css.y)
+    for h in hits {
+        if h.node_id >= m.page.tree.nodes.len() { continue }
+        if m.scroll_box(h.node_id.to_u32(), dx, dy) {
+            m.dirty = true
+            return true
+        }
+    }
+    m.scroll_page_by(dx, dy)
+}
+
+fn LiveMode.scroll_box(mut m: LiveMode, node: u32, dx: f64, dy: f64) -> bool {
+    if node.to_u64() >= m.page.layout.of_node.len() { return false }
+    let bid = m.page.layout.of_node[node.to_u64()]
+    if bid == layout.NONE { return false }
+    let b = m.page.layout.boxes[bid.to_u64()]
+    if b.kind is .Inline { return false }
+    let st = m.page.styles.all[b.style.to_u64()]
+    let pad = b.padding_box()
+    let can_y = (st.overflow_y is .Auto | .Scroll) && b.scroll_h > pad.h + 0.5
+    let can_x = (st.overflow_x is .Auto | .Scroll) && b.scroll_w > pad.w + 0.5
+    if !can_y && !can_x { return false }
+    let cur = m.box_scroll.get_cloned(node) ?? model.Point { x: 0.0, y: 0.0 }
+    let max_x = std.f64.max(0.0, b.scroll_w.to_f64() - pad.w.to_f64())
+    let max_y = std.f64.max(0.0, b.scroll_h.to_f64() - pad.h.to_f64())
+    let nx = if can_x { std.f64.clamp(cur.x + dx, 0.0, max_x) } else { cur.x }
+    let ny = if can_y { std.f64.clamp(cur.y + dy, 0.0, max_y) } else { cur.y }
+    let moved = nx != cur.x || ny != cur.y
+    if moved { m.box_scroll.insert(node, model.Point { x: nx, y: ny }) }
+    moved
+}
+
+/// Scrolls the page itself: rows down, or across.
+pub fn LiveMode.scroll_page_by(mut m: LiveMode, dx: f64, dy: f64) -> bool {
+    let max_y = std.f64.max(0.0, m.page.layout.height.to_f64() - m.page.viewport[1].to_f64())
+    let max_x = std.f64.max(0.0, m.page.layout.width.to_f64() - m.page.viewport[0].to_f64())
+    let nx = std.f64.clamp(m.page_scroll.x + dx, 0.0, max_x)
+    let ny = std.f64.clamp(m.page_scroll.y + dy, 0.0, max_y)
+    let moved = nx != m.page_scroll.x || ny != m.page_scroll.y
+    if moved {
+        m.page_scroll = model.Point { x: nx, y: ny }
+        m.dirty = true
+    }
+    moved
+}
+
+/// Scrolls whatever container the focused element is in, or the page.
+pub fn LiveMode.scroll_keys(mut m: LiveMode, dy: f64) -> bool {
+    let at = m.focus
+    while at != dom.NONE {
+        if m.scroll_box(at, 0.0, dy) {
+            m.dirty = true
+            return true
+        }
+        let up = m.page.tree.nodes[at.to_u64()].parent
+        if up == at { break }
+        at = up
+    }
+    m.scroll_page_by(0.0, dy)
+}
+
+/// The selector of the element with the keyboard focus, if any.
+pub fn LiveMode.focus_selector(m: LiveMode) -> Option<str> {
+    if m.focus == dom.NONE { return .None }
+    match doc.find_element_by_node_id(m.page, m.focus.to_u64()) {
+        .Some(hit) => .Some(hit.selector.clone())
+        .None => .None
+    }
+}
+
+/// The selector of the element under the pointer, if any.
+pub fn LiveMode.hover_selector(m: LiveMode) -> Option<str> {
+    if m.hover.is_empty() { return .None }
+    match doc.find_element_by_node_id(m.page, m.hover[0].to_u64()) {
+        .Some(hit) => .Some(hit.selector.clone())
+        .None => .None
+    }
+}
+
+// ---- the board's side
+
+/// What the artboard is, when it is still on the board and an artboard.
+fn live_card_of(v: BoardView, card_id: str) -> Option<model.Card> {
+    let .Some(card) = v.board.card(card_id) else { return .None }
+    if !(card.kind is .Artboard) { return .None }
+    .Some(card.to_owned())
+}
+
+/// The pointer in CSS px of the live artboard, and whether it is inside it.
+pub fn BoardView.live_css(v: BoardView, at: model.Point) -> (model.Point, bool) {
+    let .Some(live) = v.live else { return (model.Point { x: 0.0, y: 0.0 }, false) }
+    let .Some(card) = v.board.card(live.card_id) else { return (model.Point { x: 0.0, y: 0.0 }, false) }
+    let world = v.it.screen_to_world(at)
+    let page = card.viewport_or_default()
+    let sx = card.w / page[0].to_f64()
+    let sy = card.h / page[1].to_f64()
+    let x = (world.x - card.x) / sx
+    let y = (world.y - card.y) / sy
+    let inside = x >= 0.0 && y >= 0.0 && x < page[0].to_f64() && y < page[1].to_f64()
+    (model.Point { x, y }, inside)
+}
+
+/// Whether the pointer at `at` is over the live artboard's screen rectangle.
+pub fn BoardView.live_over(v: BoardView, at: model.Point) -> bool {
+    let (_, inside) = v.live_css(at)
+    inside
+}
+
+/// Starts playing the artboard `card_id`.
+pub fn BoardView.live_start(mut v: BoardView, mut ui: render.Ui, card_id: str) needs { AppServices } {
+    if v.live is .Some(live) {
+        if live.card_id == card_id { return }
+        v.live_stop()
+    }
+    let .Some(card) = live_card_of(v, card_id) else { return }
+    let .Some(raw) = card.html_path.clone() else { return }
+    let .Some(path) = resolve_source_path(raw, v.folder, v.home) else { return }
+    v.commit_text(mut ui)
+    // Leaving Artboard Edit mode first: one mode at a time.
+    if v.it.active_artboard_id.is_some() {
+        let before = v.before()
+        let cmds = v.it.exit_artboard_edit()
+        v.follow(mut ui, cmds, before)
+    }
+    let now = mac.now_ns()
+    let .Some(live) = LiveMode.open(card, path, now) else {
+        v.show_toast("Cannot play this artboard")
+        return
+    }
+    let _ = live.frame(now)
+    v.it.selected_cards = [card_id.clone()]
+    v.it.fit_selection(v.board, viewport())
+    v.it.selected_cards.clear()
+    v.it.selected_element = .None
+    v.it.hovered_element = .None
+    v.it.hovered_card = .None
+    v.it.hovered_handle = .None
+    v.live = .Some(move live)
+    v.last_active_ns = now
+    v.publish_selection()
+    v.update_cursor()
+    mac.request_redraw()
+}
+
+/// Stops playing, selects the artboard again and gives back what the player held.
+pub fn BoardView.live_stop(mut v: BoardView) needs { AppServices } {
+    let playing = std.mem.take(mut v.live)
+    let .Some(live) = playing else { return }
+    let card_id = live.card_id.clone()
+    live.free()
+    if v.board.card(card_id).is_some() {
+        v.it.selected_cards = [card_id]
+        v.publish_selection()
+    }
+    v.live_press = false
+    mac.request_redraw()
+}
+
+/// Brings the live picture up to date for this frame; answers whether another frame is wanted soon.
+/// Whether the Live button is offered: one artboard is selected and nothing is edited or played.
+pub fn BoardView.can_go_live(v: BoardView) -> bool {
+    if v.live is .Some(_) || v.it.active_artboard_id is .Some(_) { return false }
+    if v.it.selected_cards.len() != 1 { return false }
+    let id = v.it.selected_cards[0].clone()
+    match v.board.card(id) {
+        .Some(card) => card.kind is .Artboard
+        .None => false
+    }
+}
+
+pub fn BoardView.live_frame(mut v: BoardView, now_ns: u64) -> bool needs { sk.Lib } {
+    let taken = std.mem.take(mut v.live)
+    let .Some(live) = taken else { return false }
+    let busy = live.frame(now_ns)
+    v.live = .Some(live)
+    busy
+}
+
+// ---- input while playing
+
+/// The pointer moved to `at` while an artboard is playing.
+pub fn BoardView.live_moved(mut v: BoardView, at: model.Point) needs { AppServices } {
+    let prev_hud = v.hovered_hud.clone()
+    v.hovered_hud = if render.hud_hit_test(v.targets, at) is .Some(t) { .Some(t.id.clone()) } else { .None }
+    let inside = v.hovered_hud is .None && v.live_over(at)
+    let (css, _) = v.live_css(at)
+    let changed = v.live_hover_to(css, inside)
+    if changed { v.live_sync() } else if v.hovered_hud != prev_hud { mac.request_redraw() }
+    v.update_cursor()
+}
+
+fn BoardView.live_hover_to(mut v: BoardView, css: model.Point, inside: bool) -> bool {
+    let taken = std.mem.take(mut v.live)
+    let .Some(live) = taken else { return false }
+    let changed = if inside { live.pointer_moved(css) } else { live.pointer_left() }
+    v.live = .Some(live)
+    changed
+}
+
+fn BoardView.live_pointer_left(mut v: BoardView) -> bool {
+    let taken = std.mem.take(mut v.live)
+    let .Some(live) = taken else { return false }
+    let changed = live.pointer_left()
+    v.live = .Some(live)
+    changed
+}
+
+fn BoardView.live_sync(mut v: BoardView) needs { AppServices } {
+    let now = mac.now_ns()
+    let taken = std.mem.take(mut v.live)
+    if taken is .Some(live) {
+        let _ = live.frame(now)
+        v.live = .Some(live)
+    }
+    v.last_active_ns = now
+    mac.request_redraw()
+    v.update_cursor()
+}
+
+/// The left button went down at `at` while an artboard is playing.
+pub fn BoardView.live_pressed(mut v: BoardView, at: model.Point) needs { AppServices } {
+    if !v.live_over(at) {
+        v.live_stop()
+        return
+    }
+    let (css, _) = v.live_css(at)
+    let taken = std.mem.take(mut v.live)
+    if taken is .Some(live) {
+        live.pointer_pressed(css)
+        v.live = .Some(live)
+    }
+    v.live_press = true
+    v.live_sync()
+}
+
+/// The left button came up at `at` while an artboard is playing.
+pub fn BoardView.live_released(mut v: BoardView, at: model.Point) needs { AppServices } {
+    let (css, _) = v.live_css(at)
+    let taken = std.mem.take(mut v.live)
+    if taken is .Some(live) {
+        live.pointer_released(css)
+        v.live = .Some(live)
+    }
+    v.live_sync()
+}
+
+/// A wheel or trackpad scroll over the live artboard. Answers whether it took the scroll; the
+/// camera zooms with Cmd/Ctrl and otherwise the board does not move.
+pub fn BoardView.live_wheel(mut v: BoardView, dx: f64, dy: f64) -> bool needs { AppServices } {
+    if v.modifiers.meta || v.modifiers.control { return false }
+    if !v.live_over(v.cursor) { return false }
+    let kx = v.live_px_x()
+    let ky = v.live_px_y()
+    let sx = dx
+    let sy = dy
+    if v.modifiers.shift && dx == 0.0 {
+        sx = dy
+        sy = 0.0
+    }
+    let (css, _) = v.live_css(v.cursor)
+    let taken = std.mem.take(mut v.live)
+    let .Some(live) = taken else { return false }
+    let moved = live.wheel(css, -sx * kx, -sy * ky)
+    v.live = .Some(live)
+    if moved { v.live_sync() }
+    true
+}
+
+/// CSS px per screen point across the playing artboard.
+fn BoardView.live_px_x(v: BoardView) -> f64 {
+    let .Some(live) = v.live else { return 1.0 }
+    let .Some(card) = v.board.card(live.card_id) else { return 1.0 }
+    card.viewport_or_default()[0].to_f64() / (std.f64.max(card.w, 0.001) * v.it.camera.z)
+}
+
+fn BoardView.live_px_y(v: BoardView) -> f64 {
+    let .Some(live) = v.live else { return 1.0 }
+    let .Some(card) = v.board.card(live.card_id) else { return 1.0 }
+    card.viewport_or_default()[1].to_f64() / (std.f64.max(card.h, 0.001) * v.it.camera.z)
+}
+
+/// What the pointer looks like over the playing artboard.
+pub fn BoardView.live_cursor_icon(v: BoardView) -> mac.CursorIcon {
+    let .Some(live) = v.live else { return .Default }
+    if !v.live_over(v.cursor) { return .Default }
+    match live.cursor {
+        .Pointer => .Pointer
+        .Text => .Text
+        .Default => .Default
+    }
+}
+
+/// A key press while an artboard is playing: Escape stops playing, Tab moves the focus, text
+/// fields take typing, space and Enter work the focused control, and the rest scrolls the page.
+pub fn BoardView.live_key(mut v: BoardView, event: mac.KeyEvent) needs { AppServices } {
+    let held = v.modifiers
+    let key = shortcut_key(event.logical_key, event.physical_key)
+    if key == "Escape" {
+        v.live_stop()
+        return
+    }
+    let taken = std.mem.take(mut v.live)
+    let .Some(live) = taken else { return }
+    let changed = false
+    if key == "Tab" {
+        changed = live.focus_step(!held.shift)
+    } else if live.editing_text {
+        match event.logical_key {
+            .Named(named) => {
+                if named is .Backspace | .Delete {
+                    changed = live.backspace()
+                } else if named == .Enter {
+                    changed = live.type_text("\n")
+                }
+            }
+            _ => if typed(event.text) is .Some(t) { changed = live.type_text(t) }
+        }
+    } else {
+        let space: bool = event.logical_key == .Character(" ")
+        if space || key == "Enter" {
+            changed = live.activate_focused()
+        } else {
+            let view_h = live.page.viewport[1].to_f64()
+            let page_step = std.f64.max(view_h * 0.85, 40.0)
+            let step: f64 = 48.0
+            let dy: f64 = match key {
+                "ArrowDown" => step
+                "ArrowUp" => -step
+                "PageDown" => page_step
+                "PageUp" => -page_step
+                "Home" => -1_000_000.0
+                "End" => 1_000_000.0
+                _ => if space { if held.shift { -page_step } else { page_step } } else { 0.0 }
+            }
+            if dy != 0.0 { changed = live.scroll_keys(dy) }
+        }
+    }
+    v.live = .Some(live)
+    if changed { v.live_sync() }
+}

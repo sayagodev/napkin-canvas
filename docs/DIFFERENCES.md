@@ -13,9 +13,11 @@ at the first try and the last one after a repair, so that all 60 are right now, 
   SVG, images and finished CSS.
 - **Nothing is loaded from the web.** Google Fonts links, remote images and remote style sheets do not load. `artboard_inspect` lists them in `netFailures`;
   `font_install` fetches a Google Font into the board's folder.
-- **A page stands still.** Animations and transitions show the state they end in, a GIF its first picture, a `<video>` its `poster` or nothing, a `<canvas>`
-  nothing. There is no hovering, scrolling or typing inside an artboard: a scroll area shows its beginning. An SVG animation that would end with
-  an empty picture, as frames shown once each do, is shown at its start.
+- **A page stands still on the board.** Animations and transitions show the state they end in, a GIF its first picture, a `<video>` its `poster` or nothing, a `<canvas>`
+  nothing. There is no hovering, scrolling or typing inside an artboard on the board itself: a scroll area shows its beginning. An SVG animation that would end with
+  an empty picture, as frames shown once each do, is shown at its start. **Live Preview** (select an artboard and press `L`) plays the page instead: CSS
+  animations run, and hovering, clicking, focus, typing and scrolling work as far as HTML and CSS go; there is still no JavaScript, transitions are not
+  animated, and a GIF or video stays still.
 - **Artboards are light** unless the page itself says `color-scheme: dark`. Rules under `prefers-color-scheme: dark` do not apply, whatever the system or the
   app is set to.
 

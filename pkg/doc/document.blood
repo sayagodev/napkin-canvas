@@ -66,6 +66,10 @@ pub struct ArtboardDoc {
     priv handles: sk.Handles = sk.Handles.new()
     /// The fragment of its URL, for `:target`.
     priv target: str = ""
+    /// What the person is doing while it is played: see `css.Input.live`.
+    priv live: Option<css.LiveState> = .None
+    /// Font metrics for its style sheets, kept for `restyle_live`.
+    priv own_units: Vec<css.Units> = []
     /// Elements that show a document of their own, and those documents.
     priv framing: Vec<u32> = []
     priv frames: Vec<PageFrame> = []
@@ -240,6 +244,27 @@ pub fn ArtboardDoc.set_viewport(mut d: ArtboardDoc, mut e: Engine, viewport: [u3
     d.restyle(mut e)
     d.relayout(mut e)
     d.refill(mut e)
+}
+
+/// The id of the fragment (`#id`) that `:target` is for, or "" for none.
+pub fn ArtboardDoc.set_target(mut d: ArtboardDoc, id: str) { d.target = id.clone() }
+
+/// Styles and lays the page out again while it is played: at the clock and with what the pointer and
+/// the keyboard are on in `live`. Fonts and images stay as they were loaded.
+pub fn ArtboardDoc.restyle_live(mut d: ArtboardDoc, mut e: Engine, live: css.LiveState) needs { sk.Lib } {
+    d.live = .Some(live.clone())
+    d.enter(mut e)
+    let units = if d.own_units.len() > 0 { d.own_units.clone() } else { e.units.clone() }
+    d.styles = d.cascade(units)
+    d.relayout(mut e)
+}
+
+/// Lays the page out again while it is played, with the styles and fonts of its last `restyle_live`:
+/// for a scroll, or any other change that moves boxes but changes no style.
+pub fn ArtboardDoc.relayout_live(mut d: ArtboardDoc, mut e: Engine, live: css.LiveState) needs { sk.Lib } {
+    d.live = .Some(live.clone())
+    d.enter(mut e)
+    d.relayout(mut e)
 }
 
 /// Changes the text of one plain element without parsing the page again, then lays it out.

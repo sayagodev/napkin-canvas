@@ -145,6 +145,22 @@ pub fn Tree.set_attr(mut t: Tree, id: u32, name: str, value: str) {
     t.nodes[n].attrs.push(Attr { name: name.clone(), value: value.clone() })
 }
 
+/// Takes an attribute out, if it is there.
+pub fn Tree.remove_attr(mut t: Tree, id: u32, name: str) {
+    let at = id.to_u64()
+    if at >= t.nodes.len() {
+        return
+    }
+    let i: u64 = 0
+    while i < t.nodes[at].attrs.len() {
+        if t.nodes[at].attrs[i].name == name {
+            let _ = t.nodes[at].attrs.try_remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
 pub fn Tree.has_class(t: Tree, id: u32, class: str) -> bool {
     if class.is_empty() {
         return false

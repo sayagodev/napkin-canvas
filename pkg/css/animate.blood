@@ -372,11 +372,16 @@ priv fn progress(mut e: Eng, a: u32, i: u32) -> Option<(f64, bool)> {
     let fill = kw_of(plain_at(e, a, 5, i))
     let paused = plain_at(e, a, 6, i) is .Kw(.Paused)
     let length = if duration == 0.0 || times == 0.0 { 0.0 } else { duration * times }
-    // The time since it began, infinite once a finite one is over.
+    // The time since it began, infinite once a finite one is over. Played, it is how long the page
+    // has been running.
     let now = 0.0 - delay
     if !paused {
-        // One that runs for longer than anybody watches counts as endless.
-        now = if (endless || length > LONG) && duration > 0.0 { std.f64.max(now, 0.0) } else { std.f64.INFINITY }
+        if e.d.playing && duration > 0.0 {
+            now = e.d.play_time - delay
+            if endless || now < length { e.out.animating = true }
+        } else {
+            now = if (endless || length > LONG) && duration > 0.0 { std.f64.max(now, 0.0) } else { std.f64.INFINITY }
+        }
     }
     let before = now < 0.0
     if (before && !(fill is .Backwards | .Both)) || (now >= length && !before && !(fill is .Forwards | .Both)) {

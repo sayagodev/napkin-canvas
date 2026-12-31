@@ -114,6 +114,7 @@ pub fn BoardView.prepare(mut v: BoardView, mut frames: Frames, now: u64) -> bool
         v.gallery.clear(frames.is_by_cpu())
     }
     if v.gallery.tiles.is_by_cpu() != frames.is_by_cpu() { v.gallery.clear(frames.is_by_cpu()) }
+    let live_busy = v.live_frame(now)
     let waiting = v.collect_textures(mut frames)
     if v.collect_photos(mut frames) { waiting = true }
     let (w, h) = viewport()
@@ -127,7 +128,7 @@ pub fn BoardView.prepare(mut v: BoardView, mut frames: Frames, now: u64) -> bool
     v.note_photos()
     v.stats.textures_ms = ms(mac.now_ns() - now)
     v.stats.fast_camera = fast
-    gliding || waiting || v.it.is_animating()
+    gliding || waiting || v.it.is_animating() || live_busy
 }
 
 pub fn BoardView.texture_names(v: BoardView, mut out: Vec<u32>) {
@@ -280,7 +281,8 @@ fn BoardView.request_textures(mut v: BoardView, fast: bool, device: u64) needs {
         // edited is drawn live instead.
         let sharpest = render.texture_size(page, render.TEXTURE_EDGES[render.TEXTURE_EDGES.len() - 1]).0.to_f32()
         let need: render.DetailNeed = .Nothing
-        if device_w * render.SHARP_ENOUGH > sharpest && editing != card.id {
+        let playing = v.live is .Some(live) && live.card_id == card.id
+        if device_w * render.SHARP_ENOUGH > sharpest && editing != card.id && !playing {
             need = if fast { .Keep } else { .Sharp { source: part_on_screen(r, seen, page), scale: device_w / std.num.max(page[0], 1).to_f32() } }
         }
         sharp.push(render.DetailRequest { id: card.id.clone(), picture_id: picture.id(), need })
@@ -358,6 +360,9 @@ pub fn BoardView.paint(v: BoardView, mut c: gfx.Canvas, mut ui: render.Ui, updat
         selected_cards: v.it.selected_cards,
         hovered_card: if v.it.hovered_card is .Some(id) { .Some(id) } else { .None },
         active_artboard_id: if v.it.active_artboard_id is .Some(id) { .Some(id) } else { .None },
+        live_card: if v.live is .Some(live) { .Some(live.card_id) } else { .None },
+        live_picture: if v.live is .Some(live) { .Some(live.picture()) } else { .None },
+        can_go_live: v.can_go_live(),
         hovered_element: if v.it.hovered_element is .Some(el) { .Some(el) } else { .None },
         selected_element: if outlined is .Some(el) { .Some(el) } else { .None },
         inline_editor: if v.manager.inline_editor is .Some(e) { .Some(e) } else { .None },
@@ -415,6 +420,7 @@ priv fn note_edit_of(open: CardEditor, text: str) -> render.NoteEdit from { open
 /// message or broadcast goes away, typed text is laid out, or unpacked photos are let go.
 pub fn BoardView.next_deadline(v: BoardView, now: u64) -> Option<u64> {
     let times: Vec<u64> = []
+    if v.live is .Some(live) && live.animating { times.push(now + 8_000_000) }
     if v.is_typing() { times.push(now + CARET_NS) }
     if v.camera_moved_ns is .Some(at) { times.push(at + CAMERA_SETTLE_NS) }
     if v.fps > 0.0 { times.push(v.last_active_ns + AT_REST_NS) }

@@ -33,11 +33,20 @@ priv struct Doc {
     has: Map<u32, Vec<bool>> = Map.new()
     /// A `style` attribute may use `cqw` and the like.
     cq: bool = false
+    /// See `Db.hover`, `Db.active`, `Db.focus` and `Db.focus_visible`.
+    hover: Set<u32> = Set.new()
+    active: Set<u32> = Set.new()
+    focus: u32 = NONE
+    focus_visible: bool = false
 }
 
 priv fn scan(d: Db, t: dom.Tree) -> Doc {
     let blank = Elem {}
     let out = Doc { elems: Vec.filled(t.nodes.len(), blank), classes: Vec.with_capacity(t.nodes.len()), order: Vec.with_capacity(t.nodes.len()) }
+    for n in d.hover { out.hover.insert(n) }
+    for n in d.active { out.active.insert(n) }
+    out.focus = d.focus
+    out.focus_visible = d.focus_visible
     let at = dom.Tree.next_preorder(t, 0, 0)
     let lower: Vec<u8> = []
     while at != dom.NONE {
@@ -535,6 +544,11 @@ priv fn state(t: dom.Tree, doc: Doc, w: W, e: u32) -> bool {
         .Link | .AnyLink | .WebkitAnyLink => (tag == "a" || tag == "area") && (has_attr(t, e, "href") || (!html && has_attr(t, e, "xlink:href")))
         .Visited => is_visited(t, e)
         .Checked => html && ((tag == "input" && has_attr(t, e, "checked") && is_checkable(t, e)) || (tag == "option" && is_chosen(t, e)))
+        .Hover => doc.hover.contains(e)
+        .Active => doc.active.contains(e)
+        .Focus => doc.focus == e
+        .FocusVisible => doc.focus == e && doc.focus_visible
+        .FocusWithin => in_focus(t, doc.focus, e)
         .Disabled => html && is_control(tag) && is_unusable(t, e, tag)
         .Enabled => html && is_control(tag) && !is_unusable(t, e, tag)
         .Required => html && (tag is "input" | "select" | "textarea") && is_required(t, e)
@@ -554,6 +568,15 @@ priv fn state(t: dom.Tree, doc: Doc, w: W, e: u32) -> bool {
         .Defined => !html || !tag.contains("-")
         _ => false
     }
+}
+/// Whether `focus` is `e` or inside it.
+priv fn in_focus(t: dom.Tree, focus: u32, e: u32) -> bool {
+    let p = focus
+    while p != dom.NONE {
+        if p == e { return true }
+        p = t.nodes[p.to_u64()].parent
+    }
+    false
 }
 priv fn is_checkable(t: dom.Tree, e: u32) -> bool {
     let .Some(kind) = dom.Tree.attr(t, e, "type") else { return false }

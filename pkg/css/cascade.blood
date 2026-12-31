@@ -482,6 +482,14 @@ pub fn compute(t: dom.Tree, input: Input) -> Styles {
 /// elements before did not keep theirs for; `font_math` does.
 priv fn styles_of(t: dom.Tree, input: Input, font_math: bool) -> (Styles, bool) {
     let d = Db { env: input.env, quirks: t.quirks, page_scrolls: input.scrolls, box_scrolls: input.box_scrolls, any_font_math: font_math, bases: [input.base.clone()], layers: [LayerNode { name: "", parent: NONE, rank: 0 }] }
+    if input.live is .Some(live) {
+        d.playing = true
+        d.play_time = live.now
+        d.hover = live.hover.clone()
+        d.active = live.active.clone()
+        d.focus = live.focus
+        d.focus_visible = live.focus_visible
+    }
     if !input.target.is_empty() { d.target = intern(mut d, input.target) }
     for s in input.sheets {
         read_sheet(mut d, s, input.imports)

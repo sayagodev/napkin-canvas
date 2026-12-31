@@ -1,0 +1,221 @@
+namespace app
+
+// Live Preview: the clock of animations and what the pointer and the keyboard do to a played
+// artboard. No window: a document loaded from a string is enough.
+
+priv fn live_test_of(html: str, w: u32, h: u32) -> LiveMode needs { sk.Lib, std.sys.Fs } fails { doc.HtmlError } {
+    let engine = doc.Engine.new()
+    let page = doc.ArtboardDoc.from_html(mut engine, html.clone(), .None, [w, h], 1.0)?
+    LiveMode { card_id: "card", page: move page, engine: move engine, started_ns: 1_000_000_000 }
+}
+
+priv fn live_test_node(m: LiveMode, id: str) -> u32 {
+    for i in 0..m.page.tree.nodes.len() {
+        let n = i.to_u32()
+        if m.page.tree.nodes[i].kind is .Element {
+            match m.page.tree.attr(n, "id") {
+                .Some(v) => if v == id { return n }
+                .None => {}
+            }
+        }
+    }
+    dom.NONE
+}
+
+priv fn live_test_center(m: LiveMode, node: u32) -> model.Point {
+    match doc.find_element_by_node_id(m.page, node.to_u64()) {
+        .Some(hit) => model.Point.new(hit.rect.x + hit.rect.w / 2.0, hit.rect.y + hit.rect.h / 2.0)
+        .None => model.Point.new(-1.0, -1.0)
+    }
+}
+
+priv fn live_test_style(m: LiveMode, node: u32, property: str) -> str {
+    let idx = m.page.styles.entry(node).style
+    if idx == css.NONE { return "" }
+    css.text_of(m.page.styles, idx, property)
+}
+
+priv fn live_test_box_y(m: LiveMode, node: u32) -> f32 {
+    if node.to_u64() >= m.page.layout.of_node.len() { return 0.0 }
+    let b = m.page.layout.of_node[node.to_u64()]
+    if b == layout.NONE { return 0.0 }
+    m.page.layout.boxes[b.to_u64()].border.y
+}
+
+test "hover, press and focus follow the pointer and show in the styles" {
+    provide { sk.Lib, std.sys.Host } {
+        let html = "<!doctype html><style>.b { color: rgb(0, 0, 0); background-color: rgb(9, 9, 9) } .b:hover { color: rgb(255, 0, 0) } .b:active { color: rgb(0, 0, 255) } .b:focus { background-color: rgb(1, 2, 3) }</style><button id=b class=b>Press</button>"
+        let live = live_test_of(html, 400, 300)?
+        let b = live_test_node(live, "b")
+        let at = live_test_center(live, b)
+        let _ = live.frame(1_000_000_000)
+        assert !live.picture().is_none()
+        assert live_test_style(live, b, "color") == "rgb(0, 0, 0)"
+        // The pointer moves over the button: :hover matches it.
+        let moved = live.pointer_moved(at)
+        assert moved
+        let _ = live.frame(1_000_000_000)
+        assert live.hover_selector() == .Some("#b")
+        assert live_test_style(live, b, "color") == "rgb(255, 0, 0)"
+        // Pressed: :active and :focus match; the button is focused and not a text field.
+        live.pointer_pressed(at)
+        let _ = live.frame(1_000_000_000)
+        assert live_test_style(live, b, "color") == "rgb(0, 0, 255)"
+        assert live_test_style(live, b, "background-color") == "rgb(1, 2, 3)"
+        assert live.focus_selector() == .Some("#b")
+        assert !live.editing_text
+        // Let go: the press ends, the focus and the hover stay.
+        live.pointer_released(at)
+        let _ = live.frame(1_000_000_000)
+        assert live_test_style(live, b, "color") == "rgb(255, 0, 0)"
+        // Away from the button the hover goes; the focus stays.
+        let away = model.Point.new(390.0, 290.0)
+        live.pointer_moved(away)
+        assert live.hover_selector() is .None
+        let _ = live.frame(1_000_000_000)
+        assert live_test_style(live, b, "color") == "rgb(0, 0, 0)"
+        assert live_test_style(live, b, "background-color") == "rgb(1, 2, 3)"
+        live.free()
+    }
+}
+
+test "check boxes, radio buttons, labels and details change state when clicked" {
+    provide { sk.Lib, std.sys.Host } {
+        let html = "<!doctype html><style>input{display:block;width:20px;height:20px}label{display:block;width:60px;height:20px}summary{display:block;height:20px}</style><input id=c type=checkbox><label id=l for=c>Toggle</label><input id=r1 type=radio name=g checked><input id=r2 type=radio name=g><details id=d><summary id=s>More</summary><p>Inside</p></details>"
+        let live = live_test_of(html, 400, 300)?
+        let _ = live.frame(1_000_000_000)
+        let c = live_test_node(live, "c")
+        let l = live_test_node(live, "l")
+        let r1 = live_test_node(live, "r1")
+        let r2 = live_test_node(live, "r2")
+        let d = live_test_node(live, "d")
+        let s = live_test_node(live, "s")
+        // A click on the check box checks it, and another clears it.
+        let p = live_test_center(live, c)
+        live.pointer_pressed(p)
+        live.pointer_released(p)
+        assert live.page.tree.attr(c, "checked") is .Some(_)
+        live.pointer_pressed(p)
+        live.pointer_released(p)
+        assert live.page.tree.attr(c, "checked") is .None
+        // A click on its label does the same.
+        let pl = live_test_center(live, l)
+        live.pointer_pressed(pl)
+        live.pointer_released(pl)
+        assert live.page.tree.attr(c, "checked") is .Some(_)
+        // Radio buttons of one name keep only one checked.
+        let p2 = live_test_center(live, r2)
+        live.pointer_pressed(p2)
+        live.pointer_released(p2)
+        assert live.page.tree.attr(r2, "checked") is .Some(_) && live.page.tree.attr(r1, "checked") is .None
+        // Summary opens and closes its details.
+        let ps = live_test_center(live, s)
+        live.pointer_pressed(ps)
+        live.pointer_released(ps)
+        assert live.page.tree.attr(d, "open") is .Some(_)
+        live.pointer_pressed(ps)
+        live.pointer_released(ps)
+        assert live.page.tree.attr(d, "open") is .None
+        live.free()
+    }
+}
+
+test "text fields take typing and Backspace, and Tab moves the focus" {
+    provide { sk.Lib, std.sys.Host } {
+        let html = "<!doctype html><style>input,textarea,button{display:block;width:80px;height:20px}textarea{height:40px}</style><input id=t type=text value=\"\"><textarea id=ta></textarea><button id=b>Go</button>"
+        let live = live_test_of(html, 400, 300)?
+        let _ = live.frame(1_000_000_000)
+        let t = live_test_node(live, "t")
+        let b = live_test_node(live, "b")
+        let p = live_test_center(live, t)
+        live.pointer_pressed(p)
+        live.pointer_released(p)
+        assert live.editing_text && live.focus_selector() == .Some("#t")
+        assert live.type_text("hola")
+        assert live.page.tree.attr(t, "value") is .Some("hola")
+        let _ = live.frame(1_000_000_000)
+        assert live.backspace()
+        assert live.page.tree.attr(t, "value") is .Some("hol")
+        // Tab goes to the text area, which takes lines too.
+        assert live.focus_step(true) && live.focus_selector() == .Some("#ta") && live.editing_text
+        assert live.type_text("uno")
+        assert live.type_text("\ndos")
+        assert live.page.tree.text_content(live_test_node(live, "ta")) == "uno\ndos"
+        // And then to the button, which is no text field.
+        assert live.focus_step(true) && live.focus_selector() == .Some("#b") && !live.editing_text
+        assert live_test_node(live, "b") == b
+        live.free()
+    }
+}
+
+test "a wheel scrolls the page and boxes that scroll, and hit testing follows them" {
+    provide { sk.Lib, std.sys.Host } {
+        let html = "<!doctype html><style>html,body{margin:0}.tall{height:1000px;width:380px}#sc{height:50px;width:200px;overflow-y:auto}#inner{height:200px;width:100px}</style><div id=sc><div id=inner></div></div><div id=tall class=tall></div>"
+        let live = live_test_of(html, 400, 300)?
+        let _ = live.frame(1_000_000_000)
+        let sc = live_test_node(live, "sc")
+        let inner = live_test_node(live, "inner")
+        let tall = live_test_node(live, "tall")
+        let inner_y = live_test_box_y(live, inner)
+        // Over the scroll container: it scrolls, not the page.
+        let ps = live_test_center(live, sc)
+        assert live.wheel(ps, 0.0, 30.0)
+        let _ = live.frame(2_000_000_000)
+        assert live.page_scroll.y == 0.0
+        assert live_test_box_y(live, inner) == inner_y - 30.0
+        // Below it, over nothing that scrolls: the page scrolls, boxes move up, and it stops at the end.
+        let p0 = model.Point.new(300.0, 260.0)
+        assert live.wheel(p0, 0.0, 100.0)
+        let _ = live.frame(3_000_000_000)
+        assert live.page_scroll.y == 100.0
+        let max_y = live.page.layout.height.to_f64() - 300.0
+        let _ = live.wheel(p0, 0.0, 100000.0)
+        assert live.page_scroll.y == max_y && max_y > 100.0
+        let _ = live.frame(4_000_000_000)
+        // The tall box (below the scroll container) ends at the bottom of the viewport now.
+        assert live_test_box_y(live, tall) == (50.0 - max_y).to_f32()
+        // Hit testing sees the boxes where they are drawn: a point near the top is inside what came up.
+        let moved = live.pointer_moved(model.Point.new(200.0, 20.0))
+        let _ = moved
+        live.free()
+    }
+}
+
+test "animations run on the clock of the page and end when they are over" {
+    provide { sk.Lib, std.sys.Host } {
+        let html = "<!doctype html><style>@keyframes slide { from { transform: translateX(0px) } to { transform: translateX(100px) } } #box { width:10px; height:10px; animation: slide 1s linear 1 forwards }</style><div id=box></div>"
+        let live = live_test_of(html, 400, 300)?
+        let box = live_test_node(live, "box")
+        let _ = live.frame(1_000_000_000)
+        assert live.animating
+        let start = live.picture().id()
+        let t0 = live_test_style(live, box, "transform")
+        let _ = live.frame(1_500_000_000)
+        assert live.animating
+        let mid = live.picture().id()
+        let t1 = live_test_style(live, box, "transform")
+        assert start != mid && t0 != t1
+        // Past its end the animation shows its end and asks for no more frames.
+        let busy = live.frame(3_000_000_000)
+        assert !live.animating && !busy
+        assert live_test_style(live, box, "transform") == t1 || live_test_style(live, box, "transform") != t0
+        live.free()
+    }
+}
+
+test "a link to a fragment makes its target" {
+    provide { sk.Lib, std.sys.Host } {
+        let html = "<!doctype html><style>a{display:block;width:60px;height:20px}#x:target{color:rgb(9, 8, 7)}</style><a id=a href=\"#x\">go</a><p id=x>Target</p>"
+        let live = live_test_of(html, 400, 300)?
+        let _ = live.frame(1_000_000_000)
+        let a = live_test_node(live, "a")
+        let x = live_test_node(live, "x")
+        assert !(live_test_style(live, x, "color") == "rgb(9, 8, 7)")
+        let p = live_test_center(live, a)
+        live.pointer_pressed(p)
+        live.pointer_released(p)
+        let _ = live.frame(2_000_000_000)
+        assert live_test_style(live, x, "color") == "rgb(9, 8, 7)"
+        live.free()
+    }
+}

@@ -1169,6 +1169,9 @@ pub struct Styles {
     asks_target: bool = false
     /// An animation or a link to the current section goes by how far the page is scrolled, see `Input.scrolls`.
     asks_scroll: bool = false
+    /// An animation of the page is still running: it is being played (see `Input.live`) and has not
+    /// finished. Draw it again soon.
+    animating: bool = false
     /// The body has an `overflow`, which is the viewport's.
     page_crops: bool = false
     /// By `dom` node id.

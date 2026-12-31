@@ -99,6 +99,10 @@ pub struct BoardView {
     /// How many steps both histories had been given when `undo_origin` last grew.
     steps_noted: u64 = 0
     it: CanvasInteraction
+    /// The artboard being played in Live Preview, with its clock and pointer state.
+    live: Option<LiveMode> = .None
+    /// The left button went down inside the live artboard: the release belongs to it.
+    live_press: bool = false
     manager: ArtboardManager
     textures: render.ArtboardTextures
     details: render.ArtboardDetails
@@ -193,7 +197,8 @@ pub fn BoardView.new(state: server.AppState, server_url: str, theme: render.Them
 }
 
 pub fn BoardView.free(move v: BoardView) needs { mac.Metal, sk.Lib } {
-    let BoardView { hub, links, manager, textures, details, gallery, .. } = move v
+    let BoardView { hub, links, manager, textures, details, gallery, live, .. } = move v
+    if live is .Some(playing) { playing.free() }
     textures.clear()
     details.clear()
     gallery.clear(true)
@@ -228,6 +233,7 @@ pub fn BoardView.leave(mut v: BoardView, mut ui: render.Ui) -> mac.ModifiersStat
     let _ = v.close_menus()
     v.hovered_files = 0
     v.hud_press = false
+    v.live_press = false
     v.minimap_drag = false
     v.middle_pan = false
     v.it.hovered_card = .None

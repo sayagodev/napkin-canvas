@@ -116,11 +116,12 @@ fn ArtboardDoc.restyle(mut d: ArtboardDoc, mut e: Engine) needs { sk.Lib, std.sy
         d.scrolls = d.layout.height > d.viewport[1].to_f32() + 0.5
         d.box_scrolls = d.any_box_scrolls()
         if d.scrolls || d.box_scrolls {
-            d.styles = d.cascade(last_units)
+            d.styles = d.cascade(last_units.clone())
             d.load_images(mut e)
         }
     }
-    d.settle_containers(mut e, last_units)
+    d.settle_containers(mut e, last_units.clone())
+    d.own_units = last_units
     d.loaded_assets = d.net.loaded_files.clone()
 }
 
@@ -178,6 +179,7 @@ fn ArtboardDoc.cascade(d: ArtboardDoc, units: Vec<css.Units>) -> css.Styles {
         containers: d.containers.clone(),
         scrolls: d.scrolls,
         box_scrolls: d.box_scrolls,
+        live: d.live.clone(),
     })
     out.lost = d.lost.clone()
     out

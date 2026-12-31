@@ -11,6 +11,7 @@ The keys are written as on a Mac. On Linux and Windows `Cmd` is `Ctrl` and `Opti
 - [Tools](#tools)
 - [Arranging cards](#arranging-cards)
 - [Editing an artboard](#editing-an-artboard)
+- [Live preview](#live-preview)
 - [When a save fails](#when-a-save-fails)
 
 ## Where your boards are
@@ -140,6 +141,23 @@ Double-click an artboard, or select it and press `Enter`. You are now inside it,
 | `Esc` | One step out: from the text to the element, to the artboard, to the board |
 
 Every edit changes only its own bytes in the `.html` file: the text, the `style` attribute, or the element. All other markup, the order of attributes and the indentation stay as they were. Undo brings back the exact bytes of your own edit; what an agent wrote since stays.
+
+## Live preview
+
+Select one artboard and press `L`, or press the **Live** button at the top right, to play it in place. The camera frames the artboard, a green ring surrounds it and a green pill at the top left says **Live preview · Esc to exit**. While it plays, the artboard works like the page it is, as far as HTML and CSS go on their own:
+
+| Input | What it does |
+|---|---|
+| Pointer over the artboard | Works `:hover`, and the cursor becomes a hand over links, buttons, labels, summaries and form controls, and an I-beam over text fields |
+| Press and click | Works `:active`. A click checks or unchecks a check box, picks a radio button (one per name), opens or closes a `<details>` through its `<summary>`, follows a `<label>` to its control and a link to a `#fragment` through `:target` |
+| Typing, `Backspace`, `Enter` | A text field or text area with the focus takes text; the caret stays at its end |
+| `Tab`, `Shift+Tab`, `Enter`, `Space` | Move the focus among the page's focusable elements, and work the focused control |
+| Wheel or trackpad | Scrolls the scroll container under the pointer, or the page when there is none; at the end of a container the scroll goes on to the page. `Shift` and the wheel scrolls sideways, and `Cmd` (Ctrl on Linux and Windows) with the wheel still zooms the board |
+| `↑` `↓` `Page Up` `Page Down` `Home` `End`, `Space` | Scroll the page (or the focused text field's container) |
+
+CSS animations (`@keyframes`) run on a clock that starts when live mode is entered, and stop asking for frames when they end. Live mode still runs no scripts — there is no JavaScript engine — so a button that a script would give a job only shows its `:hover`, `:active` and `:focus` styles, and a design that draws its state with scripts (tabs, drawers, players) keeps its first screen. Transitions between states are not animated; the change is immediate.
+
+`Esc`, a click outside the artboard, or a click on the green pill leaves live mode and selects the artboard again. The file on disk is never changed by playing it.
 
 ## When a save fails
 
